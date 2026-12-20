@@ -23,10 +23,13 @@
 //     mask.ps1). The decode loop is inlined so the key is never held in
 //     a named field that string-walkers would spot.
 //
-//   * NO "MyProcedure"/"StoredProcedures" class shapes. This assembly
-//     looks like a generic maintenance helper. The single exported SP
-//     name matches the sp_ prefix convention that SQL Server auditors
-//     tend to ignore.
+//   * No "MyProcedure"-style naming. The exported SP name matches the
+//     sp_ prefix convention that SQL Server auditors tend to ignore, and
+//     all logic lives under MaintenanceTasks/Dispatcher branding. NOTE:
+//     the entry point must still sit on a type named "StoredProcedures"
+//     because the sql-clr BOF hardcodes that class in its EXTERNAL NAME
+//     clause (CreateAssemblyStoredProc in src/common/sql_clr.c). The
+//     public-facing wrapper class keeps the maintenance-helper identity.
 //
 //   * Catch-all around the hot path so a failing load is silent on the
 //     SQL side. The course version lets .NET's exception bubble into
@@ -46,10 +49,25 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.SqlServer.Server;
 
-public static class MaintenanceTasks
+//
+// The sql-clr BOF hardcodes the EXTERNAL NAME clause as:
+//
+//   CREATE PROCEDURE [dbo].[<function>] AS EXTERNAL NAME
+//       [<assembly>].[StoredProcedures].[<function>];
+//
+// (see CreateAssemblyStoredProc in src/common/sql_clr.c). The class name
+// "StoredProcedures" is fixed by the BOF, so this assembly must expose its
+// SqlProcedure method(s) from a type literally named StoredProcedures or
+// the EXEC will fail with a resolution error at runtime.
+//
+public partial class StoredProcedures
 {
     /// <summary>
-    /// Entry point exposed to SQL Server. Keep the signature empty - adding
+    /// Entry point exposed to SQL Server. Invoke with:
+    ///   sql-clr <server> MaintenanceTasks.dll sp_runmaintenance
+    /// The BOF substitutes the function name verbatim into both the SP name
+    /// and the EXTERNAL NAME method, so the CLI argument must match the
+    /// method name below exactly. Keep the signature empty - adding
     /// parameters changes the invocation surface and defeats the point of
     /// looking like a maintenance helper.
     /// </summary>
@@ -58,12 +76,26 @@ public static class MaintenanceTasks
     {
         try
         {
-            Dispatcher.Run();
+            MaintenanceTasks.Dispatcher.Run();
         }
         catch (Exception)
         {
             /* fail silent -- SQL should not see a .NET stack trace */
         }
+    }
+}
+
+/// <summary>
+/// Cosmetic wrapper that keeps the "maintenance helper" branding intact
+/// while delegating everything to StoredProcedures.sp_runmaintenance.
+/// Not decorated with [SqlProcedure]: only one entry point is registered
+/// per EXTERNAL NAME binding made by the BOF.
+/// </summary>
+public static class MaintenanceTasks
+{
+    public static void RunMaintenance()
+    {
+        StoredProcedures.sp_runmaintenance();
     }
 
     // ------------------------------------------------------------------
